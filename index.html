@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover" />
+  <meta name="theme-color" content="#04121b" />
+  <title>Echoes Below</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon/favicon.svg" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #04121b; color: #e2f7fb; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
+
+    .overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 12vh;
+      background: radial-gradient(circle at 50% 42%, rgba(4, 28, 44, 0.25), rgba(1, 7, 12, 0.78));
+      z-index: 20; padding-left: 24px; padding-right: 24px; padding-bottom: 24px; text-align: center;
+    }
+    .hidden { display: none !important; }
+    .eyebrow { letter-spacing: 4px; font-size: 12px; color: #67e8f9; text-transform: uppercase; margin-bottom: 10px; opacity: 0.95; text-shadow: 0 2px 12px rgba(0,0,0,0.9); }
+    h1 { font-size: clamp(40px, 7.2vw, 72px); letter-spacing: 7px; font-weight: 800; color: #f0fdff; text-shadow: 0 4px 36px rgba(34, 211, 238, 0.55), 0 2px 8px rgba(0,0,0,0.9); }
+    .tagline { margin-top: 8px; margin-bottom: 28px; color: #b5eaf5; font-size: 16px; font-style: italic; text-shadow: 0 2px 10px rgba(0,0,0,0.9); }
+    .btn-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    button {
+      background: rgba(6, 30, 44, 0.9); color: #e2f7fb; border: 1px solid rgba(56, 189, 248, 0.55);
+      border-radius: 10px; padding: 12px 26px; font-size: 14px; font-weight: 700; letter-spacing: 1.5px;
+      cursor: pointer; transition: transform 0.12s, background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: rgba(14, 72, 98, 0.95); border-color: #67e8f9; transform: translateY(-1px); }
+    button.primary { background: linear-gradient(135deg, #06b6d4, #22d3ee); color: #031520; border: none; box-shadow: 0 0 26px rgba(34, 211, 238, 0.45); }
+    button.primary:hover { background: linear-gradient(135deg, #22d3ee, #67e8f9); }
+    .controls-hint { margin-top: 22px; font-size: 12px; color: #9ad2e0; line-height: 1.75; max-width: 540px; text-shadow: 0 2px 8px rgba(0,0,0,0.9); }
+
+    /* Diver Helmet Visor Frame */
+    #visor-rim {
+      position: fixed; inset: 0; pointer-events: none; z-index: 8;
+      box-shadow: inset 0 0 110px rgba(2, 12, 20, 0.72), inset 0 0 0 2px rgba(34, 211, 238, 0.12);
+    }
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+    #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 9; transition: background 0.25s; }
+    .obj-box {
+      position: absolute; top: 18px; left: 20px; max-width: 360px;
+      background: rgba(3, 16, 26, 0.76); border-left: 3px solid #22d3ee; padding: 10px 14px; border-radius: 6px;
+      backdrop-filter: blur(4px);
+    }
+    .obj-code { font-size: 10px; letter-spacing: 2px; color: #67e8f9; font-weight: 700; display: flex; justify-content: space-between; gap: 14px; }
+    .obj-title { font-size: 14px; font-weight: 600; color: #f0fdff; margin-top: 3px; }
+    #depth-chip {
+      position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+      background: rgba(3, 16, 26, 0.68); border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 20px; padding: 5px 14px; font-size: 11px; letter-spacing: 2px; color: #7dd3fc; font-family: monospace;
+    }
+    .bars {
+      position: absolute; bottom: 20px; left: 20px; width: 228px; display: flex; flex-direction: column; gap: 8px;
+      background: rgba(3, 16, 26, 0.72); padding: 12px; border-radius: 10px; border: 1px solid rgba(56, 189, 248, 0.25);
+      backdrop-filter: blur(4px);
+    }
+    .bar-row { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: 1px; color: #bae6fd; font-family: monospace; }
+    .bar-track { flex: 1; height: 7px; background: rgba(15, 42, 58, 0.9); border-radius: 4px; overflow: hidden; }
+    .bar-fill { height: 100%; background: #22d3ee; transition: width 0.12s; }
+    .bar-fill.suit { background: #34d399; }
+    .bar-fill.bat { background: #fbbf24; }
+    #crosshair {
+      position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; transform: translate(-50%, -50%);
+      border-radius: 50%; border: 1.5px solid rgba(224, 247, 255, 0.8); box-shadow: 0 0 10px rgba(34, 211, 238, 0.65);
+    }
+    #prompt {
+      position: absolute; top: 56%; left: 50%; transform: translateX(-50%);
+      background: rgba(3, 16, 26, 0.9); border: 1px solid rgba(34, 211, 238, 0.6);
+      padding: 7px 16px; border-radius: 8px; font-size: 13px; color: #f0fdff; letter-spacing: 0.6px;
+    }
+    #notification {
+      position: absolute; top: 54px; left: 50%; transform: translateX(-50%);
+      background: rgba(4, 24, 36, 0.9); border: 1px solid rgba(34, 211, 238, 0.55);
+      padding: 8px 18px; border-radius: 8px; font-size: 12px; letter-spacing: 1px; color: #cffafe; white-space: nowrap;
+    }
+    #audiolog {
+      position: absolute; bottom: 20px; right: 20px; max-width: 360px;
+      background: rgba(4, 18, 28, 0.92); border: 1px solid rgba(251, 191, 36, 0.58);
+      padding: 12px 15px; border-radius: 10px; font-size: 12px; line-height: 1.55; color: #fef3c7;
+    }
+    #hud-actions { position: absolute; top: 18px; right: 20px; display: flex; gap: 8px; pointer-events: auto; }
+    #hud-actions button { padding: 7px 12px; font-size: 11px; }
+    .panel-card {
+      max-width: 500px; width: 100%; background: rgba(4, 20, 32, 0.96);
+      border: 1px solid rgba(34, 211, 238, 0.42); border-radius: 14px; padding: 24px; text-align: left;
+    }
+    .panel-card h2 { font-size: 20px; letter-spacing: 3px; color: #67e8f9; margin-bottom: 14px; text-align: center; }
+    .panel-card p, .panel-card li { font-size: 13px; color: #cfe9f1; line-height: 1.65; }
+    .panel-card ul { padding-left: 18px; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="visor-rim"></div>
+  <div id="vignette"></div>
+
+  <div id="hud" class="hidden">
+    <div class="obj-box">
+      <div class="obj-code"><span id="obj-code">OBJECTIVE 01</span><span id="obj-dist">32m</span></div>
+      <div class="obj-title" id="obj-title">Reach Station Borealis-7</div>
+    </div>
+    <div id="depth-chip">DEPTH 1420m</div>
+    <div id="hud-actions">
+      <button id="btn-scan-hud">SCAN (Q)</button>
+      <button id="btn-inv-hud">LOG (TAB)</button>
+      <button id="btn-pause-hud">PAUSE (ESC)</button>
+    </div>
+    <div id="notification" class="hidden"></div>
+    <div id="crosshair"></div>
+    <div id="prompt" class="hidden"></div>
+    <div class="bars">
+      <div class="bar-row"><span>O2</span><div class="bar-track"><div id="bar-o2" class="bar-fill" style="width:100%"></div></div></div>
+      <div class="bar-row"><span>SUIT</span><div class="bar-track"><div id="bar-suit" class="bar-fill suit" style="width:100%"></div></div></div>
+      <div class="bar-row"><span>LAMP</span><div class="bar-track"><div id="bar-bat" class="bar-fill bat" style="width:100%"></div></div></div>
+    </div>
+    <div id="audiolog" class="hidden"></div>
+  </div>
+
+  <div id="screen-menu" class="overlay">
+    <div class="eyebrow">Station Borealis-7 · Deep Trench Salvage</div>
+    <h1>ECHOES BELOW</h1>
+    <div class="tagline">The ocean remembers everything.</div>
+    <div class="btn-row">
+      <button id="btn-play" class="primary">NEW DIVE</button>
+      <button id="btn-sound">SOUND: ON</button>
+    </div>
+    <div class="controls-hint">
+      <b>WASD</b> Swim &nbsp;·&nbsp; <b>Mouse</b> Look &nbsp;·&nbsp; <b>Space / Ctrl</b> Up / Down &nbsp;·&nbsp; <b>Shift</b> Sprint<br />
+      <b>F</b> Flashlight &nbsp;·&nbsp; <b>Q / Right-Click</b> Sonar Pulse &nbsp;·&nbsp; <b>E</b> Interact &nbsp;·&nbsp; <b>Tab</b> Log &nbsp;·&nbsp; <b>Esc</b> Pause
+    </div>
+  </div>
+
+  <div id="screen-pause" class="overlay hidden">
+    <div class="panel-card" style="text-align:center">
+      <h2>PAUSED</h2>
+      <div class="btn-row" style="flex-direction:column">
+        <button id="btn-resume" class="primary">RESUME DIVE</button>
+        <button id="btn-restart">RESTART</button>
+        <button id="btn-menu">MAIN MENU</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-inv" class="overlay hidden">
+    <div class="panel-card">
+      <h2>DIVER LOG & SALVAGE</h2>
+      <div id="inv-content"></div>
+      <div style="text-align:center;margin-top:16px">
+        <button id="btn-close-inv" class="primary">CLOSE (TAB)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-complete" class="overlay hidden">
+    <div class="panel-card" style="text-align:center">
+      <h2>MISSION COMPLETE</h2>
+      <p id="complete-summary" style="margin-bottom:18px"></p>
+      <div class="btn-row">
+        <button id="btn-replay" class="primary">DIVE AGAIN</button>
+        <button id="btn-complete-menu">MAIN MENU</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-gameover" class="overlay hidden">
+    <div class="panel-card" style="text-align:center">
+      <h2>OXYGEN DEPLETED</h2>
+      <p style="margin-bottom:18px">Suit integrity failed in the trench. Stay near glowing cyan refill rigs.</p>
+      <div class="btn-row">
+        <button id="btn-retry" class="primary">RETRY DIVE</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
