@@ -1,7 +1,14 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { UnderwaterAudio } from './audio';
 import { createDiverRig } from './diver';
+import { terrainHeightAt } from './noise';
 import { platformAdapter } from './platform';
+import { UnderwaterColorGradeShader } from './shaders';
 import { createGlowSpriteTexture } from './textures';
 import { buildEchoesWorld } from './world';
 
@@ -15,6 +22,13 @@ interface Interactable {
   onUse: () => void;
   scannable: boolean;
   isObjective?: boolean;
+}
+
+interface BurstParticle {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
 }
 
 const audio = new UnderwaterAudio();
@@ -61,60 +75,114 @@ let notifTimer = 0;
 let logTimer = 0;
 let scanPulseTimer = 0;
 let lowO2Pulse = 0;
+let salvageValue = 0;
 
 const collectedNames: string[] = [];
 const logNotes: string[] = [];
 
-// Three.js Setup
+// Three.js Setup with Shadow Mapping
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x03111c);
-scene.fog = new THREE.FogExp2(0x041926, 0.022);
+scene.fog = new THREE.FogExp2(0x041926, 0.02);
 
-const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 180);
+const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 190);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.28;
+renderer.toneMappingExposure = 1.18;
 el('app').appendChild(renderer.domElement);
 
-// Layered Atmospheric Lighting
-const hemi = new THREE.HemisphereLight(0x38bdf8, 0x061b26, 0.9);
+// Post-Processing: RenderPass -> UnrealBloomPass -> Underwater Color Grade -> OutputPass
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.32, // silky cinematic bloom strength
+  0.52, // radius
+  0.80  // threshold so only bright emissives softly halo
+);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass(UnderwaterColorGradeShader);
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// Layered Atmospheric Lighting + Real Directional Shadow Light
+const hemi = new THREE.HemisphereLight(0x45c8f0, 0x061b26, 0.85);
 scene.add(hemi);
-const sunDir = new THREE.DirectionalLight(0x67e8f9, 1.2);
-sunDir.position.set(-14, 34, -10);
+const sunDir = new THREE.DirectionalLight(0x7dd3fc, 1.35);
+sunDir.position.set(-16, 36, -8);
+sunDir.castShadow = true;
+sunDir.shadow.mapSize.set(1024, 1024);
+sunDir.shadow.camera.near = 2;
+sunDir.shadow.camera.far = 90;
+sunDir.shadow.camera.left = -28;
+sunDir.shadow.camera.right = 28;
+sunDir.shadow.camera.top = 34;
+sunDir.shadow.camera.bottom = -28;
 scene.add(sunDir);
 
-// Build Rich 3D World & Full Articulated Third-Person Diver Rig
+// Build World & Articulated Third-Person Diver Rig
 const world = buildEchoesWorld(scene);
 const diver = createDiverRig(scene);
 diver.root.position.set(0, -9.2, 2.0);
-// Subtle rim light following diver so character silhouette always pops crisply
-const diverRim = new THREE.PointLight(0x67e8f9, 4.5, 8);
-diverRim.position.set(0, 1.6, -1.6);
+diver.root.traverse((obj) => {
+  if ((obj as THREE.Mesh).isMesh) {
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+  }
+});
+const diverRim = new THREE.PointLight(0x67e8f9, 5.0, 9);
+diverRim.position.set(0, 1.6, -1.7);
 diver.root.add(diverRim);
 
 // Marine Snow
 const glowSprite = createGlowSpriteTexture();
-const snowCount = 650;
+const snowCount = 700;
 const snowPos = new Float32Array(snowCount * 3);
 for (let i = 0; i < snowCount; i++) {
-  snowPos[i * 3] = (Math.random() - 0.5) * 58;
-  snowPos[i * 3 + 1] = -13 + Math.random() * 22;
+  snowPos[i * 3] = (Math.random() - 0.5) * 60;
+  snowPos[i * 3 + 1] = -13 + Math.random() * 24;
   snowPos[i * 3 + 2] = -14 + Math.random() * 102;
 }
 const snowGeo = new THREE.BufferGeometry();
 snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
 const marineSnow = new THREE.Points(
   snowGeo,
-  new THREE.PointsMaterial({ map: glowSprite, color: 0xa5f3fc, size: 0.24, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending })
+  new THREE.PointsMaterial({ map: glowSprite, color: 0xa5f3fc, size: 0.25, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending })
 );
 scene.add(marineSnow);
 
-// Sleek 3D Expanding Horizontal Sonar Pulse Ring
+// Effekseer-style Burst Particle System
+const MAX_BURST = 96;
+const burstPos = new Float32Array(MAX_BURST * 3);
+const burstGeo = new THREE.BufferGeometry();
+burstGeo.setAttribute('position', new THREE.BufferAttribute(burstPos, 3));
+const burstMat = new THREE.PointsMaterial({ map: glowSprite, color: 0x67e8f9, size: 0.65, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending });
+const burstPoints = new THREE.Points(burstGeo, burstMat);
+scene.add(burstPoints);
+const activeBursts: BurstParticle[] = [];
+
+function spawnBurst(origin: THREE.Vector3, count = 24, colorHex = 0x22d3ee): void {
+  burstMat.color.setHex(colorHex);
+  for (let i = 0; i < count; i++) {
+    if (activeBursts.length >= MAX_BURST) activeBursts.shift();
+    const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.2, Math.random() - 0.5).normalize();
+    activeBursts.push({
+      pos: origin.clone(),
+      vel: dir.multiplyScalar(1.8 + Math.random() * 3.8),
+      life: 0,
+      maxLife: 0.65 + Math.random() * 0.55,
+    });
+  }
+}
+
+// Expanding Horizontal Sonar Pulse Ring
 const sonarRing = new THREE.Mesh(
-  new THREE.TorusGeometry(1, 0.06, 12, 64),
+  new THREE.TorusGeometry(1, 0.08, 12, 64),
   new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
 );
 sonarRing.rotation.x = Math.PI / 2;
@@ -134,13 +202,14 @@ const interactables: Interactable[] = [
     onUse: () => {
       if (!hasBlackBox) { notify('Extraction denied: recover the black-box core first.'); return; }
       diver.setAction('INTERACT', 1.1);
+      spawnBurst(world.extractionMesh.position.clone().add(new THREE.Vector3(0, 2.5, 0)), 36, 0x22d3ee);
       audio.chime();
       setState('COMPLETE');
       completeSummary.innerHTML =
         `Mission Time: <b>${(elapsedTime / 60).toFixed(1)} min</b><br/>` +
-        `Salvage Recovered: <b>${collectedNames.length}</b><br/>` +
+        `Salvage Value: <b>$${salvageValue}</b> (${collectedNames.length} items)<br/>` +
         `Audio Logs Discovered: <b>${logNotes.length} / 2</b><br/><br/><i>The ocean remembers everything.</i>`;
-      platformAdapter.reportScore(1000 + collectedNames.length * 250 + logNotes.length * 150);
+      platformAdapter.reportScore(1000 + salvageValue + logNotes.length * 150);
     },
   },
   {
@@ -158,6 +227,7 @@ const interactables: Interactable[] = [
       world.relayIndicatorMat.emissive.setHex(0x10b981);
       world.powerConduits.forEach((m) => { m.color.setHex(0x22d3ee); m.emissive.setHex(0x06b6d4); });
       world.emLights.forEach((l) => { l.intensity = 18; });
+      spawnBurst(world.relayMesh.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 28, 0x34d399);
       audio.powerRumble();
       notify('EMERGENCY POWER RESTORED — Bulkhead Unlocked!');
       updateObjective();
@@ -176,6 +246,7 @@ const interactables: Interactable[] = [
         logFound = true;
         logNotes.push('Log 04 — Dr. Mara Lin: "The trench answered back using our own voices."');
       }
+      spawnBurst(world.logConsoleMesh.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 16, 0x38bdf8);
       audio.ping(720, 0.65, 0.14);
       audioLogEl.innerHTML = '<b>Log 04 — The Hum</b> · Dr. Mara Lin<br/>"The trench didn\'t just reflect our sonar. It answered back using our own voices. We locked the black-box inside the rear chamber before cutting power."';
       audioLogEl.classList.remove('hidden');
@@ -195,6 +266,7 @@ const interactables: Interactable[] = [
         log2Found = true;
         logNotes.push('Log 09 — Eng. Okafor: "The keycard fell near the eastern cargo crates."');
       }
+      spawnBurst(world.logConsole2Mesh.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 16, 0xfbbf24);
       audio.ping(640, 0.65, 0.14);
       audioLogEl.innerHTML = '<b>Log 09 — Lockdown</b> · Chief Eng. Okafor<br/>"Emergency seals held, barely. My restricted wing keycard dropped near the eastern cargo crates by the tank."';
       audioLogEl.classList.remove('hidden');
@@ -211,8 +283,10 @@ const interactables: Interactable[] = [
       diver.setAction('INTERACT', 0.9);
       hasKeycard = true;
       innerDoorOpen = true;
+      salvageValue += 250;
+      spawnBurst(world.keycardMesh.position, 22, 0x22d3ee);
       world.keycardMesh.visible = false;
-      collectedNames.push('Restricted Wing Keycard');
+      collectedNames.push('Restricted Wing Keycard ($250)');
       audio.chime();
       notify('KEYCARD ACQUIRED — Rear Chamber Bulkhead Opening!');
     },
@@ -226,10 +300,12 @@ const interactables: Interactable[] = [
     onUse: () => {
       diver.setAction('INTERACT', 0.9);
       hasSpecimen = true;
+      salvageValue += 400;
+      spawnBurst(world.specimenMesh.position, 26, 0x2dd4bf);
       world.specimenMesh.visible = false;
-      collectedNames.push('Bioluminescent Core');
+      collectedNames.push('Bioluminescent Core ($400)');
       audio.chime();
-      notify('COLLECTED: Bioluminescent Core (1.4 Hz pulse)');
+      notify('COLLECTED: Bioluminescent Core (+$400)');
     },
   },
   {
@@ -242,11 +318,13 @@ const interactables: Interactable[] = [
     onUse: () => {
       diver.setAction('INTERACT', 1.2);
       hasBlackBox = true;
+      salvageValue += 1000;
+      spawnBurst(world.blackBoxMesh.position, 36, 0xfbbf24);
       world.blackBoxMesh.visible = false;
-      collectedNames.push('Borealis-7 Black-Box');
+      collectedNames.push('Borealis-7 Black-Box ($1000)');
       audio.chime();
       notify('BLACK-BOX SECURED — Return to Extraction Beacon!');
-      scene.fog = new THREE.FogExp2(0x031824, 0.019);
+      scene.fog = new THREE.FogExp2(0x031824, 0.017);
       updateObjective();
     },
   },
@@ -277,6 +355,7 @@ function updateObjective(): void {
 function triggerScan(): void {
   if (state !== 'PLAYING' || scanPulseTimer > 0) return;
   diver.setAction('SCAN', 1.15);
+  spawnBurst(diver.root.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 18, 0x22d3ee);
   audio.ping(1180, 1.0, 0.16);
   scanPulseTimer = 2.6;
   sonarRing.position.copy(diver.root.position).y += 0.4;
@@ -324,20 +403,19 @@ function setState(next: GameState): void {
 
   if (next === 'INVENTORY') {
     invContent.innerHTML =
-      `<p><b>Salvage (${collectedNames.length}):</b></p><ul>${collectedNames.length ? collectedNames.map((n) => `<li>${n}</li>`).join('') : '<li>None yet</li>'}</ul>` +
+      `<p><b>Salvage Value: $${salvageValue} (${collectedNames.length} items)</b></p><ul>${collectedNames.length ? collectedNames.map((n) => `<li>${n}</li>`).join('') : '<li>None yet</li>'}</ul>` +
       `<p><b>Audio Logs (${logNotes.length}/2):</b></p><ul>${logNotes.length ? logNotes.map((n) => `<li>${n}</li>`).join('') : '<li>None discovered yet</li>'}</ul>`;
   }
   expose();
 }
 
-// Camera orbit angles (third-person behind diver looking toward +Z)
-let camYaw = 0; // 0 = looking along +Z (toward Borealis-7!)
+let camYaw = 0;
 let camPitch = 0.22;
 let diverFacingYaw = 0;
 let diverSpeedNorm = 0;
 
 function resetRun(): void {
-  oxygen = 100; suit = 100; battery = 100; flashlightOn = true;
+  oxygen = 100; suit = 100; battery = 100; flashlightOn = true; salvageValue = 0;
   powerRestored = false; hasKeycard = false; hasSpecimen = false; hasBlackBox = false;
   logFound = false; log2Found = false; reachedStation = false; mainDoorOpen = false; innerDoorOpen = false;
   silTriggered = false; silActive = false; elapsedTime = 0;
@@ -345,8 +423,8 @@ function resetRun(): void {
   world.keycardMesh.visible = true; world.specimenMesh.visible = true; world.blackBoxMesh.visible = true;
   world.mainDoorLeft.position.x = -1.75; world.mainDoorRight.position.x = 1.75;
   world.innerDoorLeft.position.x = -1.75; world.innerDoorRight.position.x = 1.75;
-  world.relayIndicatorMat.color.setHex(0xef4444); world.relayIndicatorMat.emissive.setHex(0xdc2626);
-  world.powerConduits.forEach((m) => { m.color.setHex(0xef4444); m.emissive.setHex(0xdc2626); });
+  world.relayIndicatorMat.color.setHex(0xf87171); world.relayIndicatorMat.emissive.setHex(0xdc2626);
+  world.powerConduits.forEach((m) => { m.color.setHex(0xf87171); m.emissive.setHex(0xdc2626); });
   world.emLights.forEach((l) => { l.intensity = 0; });
   world.leviathan.position.set(-28, -2.5, 22);
   diver.root.position.set(0, -9.2, 2.0);
@@ -407,10 +485,12 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.setSize(window.innerWidth, window.innerHeight);
 });
 
 function expose(): void {
-  (window as unknown as Record<string, unknown>).__ECHOES_BELOW__ = { state, oxygen: Math.round(oxygen), powerRestored, hasBlackBox };
+  (window as unknown as Record<string, unknown>).__ECHOES_BELOW__ = { state, oxygen: Math.round(oxygen), powerRestored, hasBlackBox, salvageValue };
 }
 
 platformAdapter.init({
@@ -423,6 +503,63 @@ void platformAdapter.reportLoaded();
 let lastTime = performance.now();
 const desiredCamPos = new THREE.Vector3();
 const lookTarget = new THREE.Vector3();
+const tmpSep = new THREE.Vector3();
+const tmpAli = new THREE.Vector3();
+const tmpCoh = new THREE.Vector3();
+const tmpDiff = new THREE.Vector3();
+const boidHome = new THREE.Vector3(0, -7.2, 12);
+
+function updateBoids(dt: number, avoidTarget: THREE.Vector3): void {
+  for (let i = 0; i < world.boids.length; i++) {
+    const b = world.boids[i];
+    tmpSep.set(0, 0, 0);
+    tmpAli.set(0, 0, 0);
+    tmpCoh.set(0, 0, 0);
+    let neighbors = 0;
+
+    for (let j = 0; j < world.boids.length; j++) {
+      if (i === j) continue;
+      const o = world.boids[j];
+      const d = b.pos.distanceTo(o.pos);
+      if (d < 4.5 && d > 0.001) {
+        tmpAli.add(o.vel);
+        tmpCoh.add(o.pos);
+        if (d < 1.6) {
+          tmpDiff.subVectors(b.pos, o.pos).divideScalar(d);
+          tmpSep.add(tmpDiff);
+        }
+        neighbors++;
+      }
+    }
+    if (neighbors > 0) {
+      tmpAli.divideScalar(neighbors).normalize().multiplyScalar(1.2);
+      tmpCoh.divideScalar(neighbors).sub(b.pos).normalize().multiplyScalar(0.8);
+      b.vel.addScaledVector(tmpSep, dt * 4.2);
+      b.vel.addScaledVector(tmpAli, dt * 2.0);
+      b.vel.addScaledVector(tmpCoh, dt * 1.4);
+    }
+
+    // Soft leash toward the canyon reef
+    const toHome = tmpDiff.subVectors(boidHome, b.pos);
+    if (toHome.length() > 11) b.vel.addScaledVector(toHome.normalize(), dt * 2.6);
+
+    // Diver avoidance steering
+    const distDiver = b.pos.distanceTo(avoidTarget);
+    if (distDiver < 4.2 && distDiver > 0.01) {
+      tmpDiff.subVectors(b.pos, avoidTarget).normalize();
+      b.vel.addScaledVector(tmpDiff, dt * 9.5);
+    }
+
+    // Keep within vertical water column
+    if (b.pos.y < -10.8) b.vel.y += dt * 4.0;
+    if (b.pos.y > -2.5) b.vel.y -= dt * 4.0;
+
+    b.vel.clampLength(1.8, 5.2);
+    b.pos.addScaledVector(b.vel, dt);
+    b.mesh.lookAt(b.pos.x + b.vel.x, b.pos.y + b.vel.y, b.pos.z + b.vel.z);
+    b.mesh.position.copy(b.pos);
+  }
+}
 
 function animate(now: number): void {
   requestAnimationFrame(animate);
@@ -430,30 +567,47 @@ function animate(now: number): void {
   lastTime = now;
   const t = now * 0.001;
 
-  // Scroll caustics & animate world life
-  world.caustics.offset.x = (t * 0.03) % 1;
-  world.caustics.offset.y = (t * 0.022) % 1;
+  // Shader uniforms (water surface, god-rays, color grade)
+  world.waterCanopyMat.uniforms.uTime.value = t;
+  world.shaftMaterials.forEach((m) => { m.uniforms.uTime.value = t; });
+  gradePass.uniforms.uTime.value = t;
+  gradePass.uniforms.uDanger.value = state === 'PLAYING' && oxygen < 25 ? (25 - oxygen) / 25 : 0;
+
+  world.caustics.offset.x = (t * 0.032) % 1;
+  world.caustics.offset.y = (t * 0.024) % 1;
   world.kelps.forEach((k, i) => { k.rotation.z = Math.sin(t * 1.15 + i * 0.8) * 0.14; });
   world.jellyfish.forEach((j) => {
     j.group.position.y = j.baseY + Math.sin(t * 0.9 + j.phase) * 0.7;
     const pulse = 1 + Math.sin(t * 2.4 + j.phase) * 0.08;
     j.group.scale.set(pulse, 1 / pulse, pulse);
   });
-  world.fish.forEach((f) => {
-    f.angle += dt * f.speed;
-    const nx = f.center.x + Math.cos(f.angle) * f.radius;
-    const nz = f.center.z + Math.sin(f.angle) * f.radius;
-    const ny = f.center.y + Math.sin(t * 2.1 + f.bobPhase) * 0.35;
-    f.group.lookAt(nx, ny, nz);
-    f.group.position.set(nx, ny, nz);
-  });
+
+  updateBoids(dt, diver.root.position);
+
   const vbAttr = world.ventBubbles.geometry.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < vbAttr.count; i++) {
-    let y = vbAttr.getY(i) + dt * (1.8 + (i % 4) * 0.3);
-    if (y > 2) y = -10.5;
+    let y = vbAttr.getY(i) + dt * (2.0 + (i % 4) * 0.35);
+    if (y > 6) y = -10.5;
     vbAttr.setY(i, y);
   }
   vbAttr.needsUpdate = true;
+
+  // Update Effekseer-style burst particles
+  const bpAttr = burstGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = activeBursts.length - 1; i >= 0; i--) {
+    const bp = activeBursts[i];
+    bp.life += dt;
+    if (bp.life >= bp.maxLife) { activeBursts.splice(i, 1); continue; }
+    bp.pos.addScaledVector(bp.vel, dt);
+    bp.vel.multiplyScalar(0.95);
+    bp.vel.y += dt * 0.9; // gentle upward buoyancy
+  }
+  for (let i = 0; i < MAX_BURST; i++) {
+    if (i < activeBursts.length) bpAttr.setXYZ(i, activeBursts[i].pos.x, activeBursts[i].pos.y, activeBursts[i].pos.z);
+    else bpAttr.setXYZ(i, 0, -999, 0);
+  }
+  bpAttr.needsUpdate = true;
+
   world.holoRing.rotation.z += dt * 0.5;
   world.holoRing.rotation.x += dt * 0.25;
   world.holoRing2.rotation.y -= dt * 0.65;
@@ -461,22 +615,20 @@ function animate(now: number): void {
   marineSnow.position.y = Math.sin(t * 0.2) * 0.65;
   world.leviathanSegments.forEach((seg, idx) => { seg.position.z = Math.sin(t * 2.2 - idx * 0.55) * (0.2 + idx * 0.14); });
 
-  // Menu Hero Showcase: frames the full articulated 3D diver protagonist + Borealis-7!
   if (state === 'MENU') {
     diver.root.position.set(0, -9.2, 2.0);
     diver.root.rotation.y = Math.sin(t * 0.35) * 0.25;
     diver.update(dt, t, 0.05, 0, false, true);
-    camera.position.set(Math.sin(t * 0.2) * 2.8, -7.8 + Math.sin(t * 0.4) * 0.3, -2.8);
+    camera.position.set(Math.sin(t * 0.18) * 2.6, -7.8 + Math.sin(t * 0.4) * 0.3, -2.8);
     camera.up.set(0, 1, 0);
     camera.lookAt(0, -8.3, 18);
-    renderer.render(scene, camera);
+    composer.render();
     return;
   }
 
   if (state === 'PLAYING') {
     elapsedTime += dt;
 
-    // Camera-relative movement along horizontal plane + 3D vertical swim
     const forward = new THREE.Vector3(Math.sin(camYaw), 0, Math.cos(camYaw));
     const right = new THREE.Vector3(-Math.cos(camYaw), 0, Math.sin(camYaw));
     const move = new THREE.Vector3();
@@ -496,38 +648,34 @@ function animate(now: number): void {
       move.normalize();
       diver.root.position.addScaledVector(move, speed * dt);
       const targetYaw = Math.atan2(move.x, move.z);
-      // Shortest-angle turn interpolation
       let diff = targetYaw - diverFacingYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       diverFacingYaw += diff * Math.min(1, dt * 9);
       diver.root.rotation.y = diverFacingYaw;
     }
-    if (verticalInput !== 0) {
-      diver.root.position.y += verticalInput * 4.8 * dt;
-    }
+    if (verticalInput !== 0) diver.root.position.y += verticalInput * 4.8 * dt;
 
-    // Bounds clamping
+    // Terrain collision floor guard
+    const minFloorY = terrainHeightAt(diver.root.position.x, diver.root.position.z) + 1.3;
     diver.root.position.x = THREE.MathUtils.clamp(diver.root.position.x, -16, 16);
-    diver.root.position.y = THREE.MathUtils.clamp(diver.root.position.y, -12.0, 2.0);
+    diver.root.position.y = THREE.MathUtils.clamp(diver.root.position.y, Math.max(-12.2, minFloorY), 5.0);
     diver.root.position.z = THREE.MathUtils.clamp(diver.root.position.z, -8, 74);
 
-    // Update articulated character animation rig!
     diver.update(dt, t, diverSpeedNorm, verticalInput, sprint && (isMoving || verticalInput !== 0), flashlightOn);
 
-    // Smooth Third-Person Over-the-Shoulder Follow Camera
     const camDist = sprint && isMoving ? 5.9 : 5.0;
     const horizDist = Math.cos(camPitch) * camDist;
-    const camX = diver.root.position.x - Math.sin(camYaw) * horizDist;
-    const camZ = diver.root.position.z - Math.cos(camYaw) * horizDist;
-    const camY = Math.max(-12.2, diver.root.position.y + 1.45 + Math.sin(camPitch) * camDist * 0.72);
-    desiredCamPos.set(camX, camY, camZ);
+    desiredCamPos.set(
+      diver.root.position.x - Math.sin(camYaw) * horizDist,
+      Math.max(minFloorY + 0.4, diver.root.position.y + 1.45 + Math.sin(camPitch) * camDist * 0.72),
+      diver.root.position.z - Math.cos(camYaw) * horizDist
+    );
     camera.position.lerp(desiredCamPos, Math.min(1, dt * 9));
     lookTarget.set(diver.root.position.x, diver.root.position.y + 0.55, diver.root.position.z);
     camera.up.set(0, 1, 0);
     camera.lookAt(lookTarget);
 
-    // Sprint FOV boost
     const targetFov = sprint && isMoving ? 75 : 68;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 6);
@@ -538,7 +686,6 @@ function animate(now: number): void {
     depthChip.textContent = `DEPTH ${depthMeters}m`;
     objDistEl.textContent = `${Math.round(diver.root.position.distanceTo(getObjectiveTargetPos()))}m`;
 
-    // Silhouette & Objective 01
     if (!silTriggered && diver.root.position.z > 8) {
       silTriggered = true; silActive = true;
       notify('...massive silhouette crossing the trench ahead.');
@@ -548,25 +695,22 @@ function animate(now: number): void {
       if (world.leviathan.position.x > 46) silActive = false;
     }
     if (!reachedStation && diver.root.position.z > 22) {
-      reachedStation = true;
-      audio.chime();
+      reachedStation = true; audio.chime();
       notify('Station Borealis-7 reached. Restore emergency power!');
       updateObjective();
     }
 
-    // Doors & flicker
     world.mainDoorLeft.position.x = THREE.MathUtils.lerp(world.mainDoorLeft.position.x, mainDoorOpen ? -5.1 : -1.75, dt * 2.2);
     world.mainDoorRight.position.x = THREE.MathUtils.lerp(world.mainDoorRight.position.x, mainDoorOpen ? 5.1 : 1.75, dt * 2.2);
     world.innerDoorLeft.position.x = THREE.MathUtils.lerp(world.innerDoorLeft.position.x, innerDoorOpen ? -5.1 : -1.75, dt * 2.2);
     world.innerDoorRight.position.x = THREE.MathUtils.lerp(world.innerDoorRight.position.x, innerDoorOpen ? 5.1 : 1.75, dt * 2.2);
     if (powerRestored) world.emLights[0].intensity = 15 + Math.sin(t * 16) * 3.5;
 
-    // Sonar Pulse Wave
     if (scanPulseTimer > 0) {
       scanPulseTimer -= dt;
       const p = 1 - scanPulseTimer / 2.6;
       sonarRing.scale.setScalar(1 + p * 36);
-      (sonarRing.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - p) * 0.42);
+      (sonarRing.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - p) * 0.48);
       if (scanPulseTimer <= 0) {
         sonarRing.visible = false;
         scanHighlights.forEach((h) => scene.remove(h));
@@ -575,7 +719,6 @@ function animate(now: number): void {
     }
     scanHighlights.forEach((h) => h.lookAt(camera.position));
 
-    // Oxygen & Battery
     const refilling = world.refillPads.some((p) => p.distanceTo(diver.root.position) < 3.6);
     if (refilling) {
       oxygen = Math.min(100, oxygen + dt * 32);
@@ -616,7 +759,7 @@ function animate(now: number): void {
     if (logTimer > 0) { logTimer -= dt; if (logTimer <= 0) audioLogEl.classList.add('hidden'); }
   }
 
-  renderer.render(scene, camera);
+  composer.render();
 }
 
 updateObjective();

@@ -183,11 +183,28 @@ export function createDiverRig(scene: THREE.Scene): DiverRig {
   torch.position.set(0, -0.34, 0.14);
   rightForearm.add(torch);
 
-  // Attached Flashlight Spotlight on right hand aiming forward
+  // Attached Flashlight Spotlight on right hand aiming forward + Volumetric Beam Cone
   const flashlight = new THREE.SpotLight(0xe0faff, 18, 48, Math.PI / 3.9, 0.42, 0.95);
   flashlight.position.set(0, -0.34, 0.26);
   flashlight.target.position.set(0, -0.34, 10);
   rightForearm.add(flashlight, flashlight.target);
+
+  const beamGeo = new THREE.ConeGeometry(1.5, 7.0, 18, 1, true);
+  beamGeo.translate(0, -3.5, 0);
+  beamGeo.rotateX(Math.PI / 2);
+  const beamMesh = new THREE.Mesh(
+    beamGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0x99f6e4,
+      transparent: true,
+      opacity: 0.048,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  beamMesh.position.set(0, -0.34, 0.28);
+  rightForearm.add(beamMesh);
 
   // Legs + Knees + Boots + Swim Flippers
   const buildLeg = (side: number) => {
@@ -258,6 +275,7 @@ export function createDiverRig(scene: THREE.Scene): DiverRig {
 
   const update = (dt: number, time: number, speedNorm: number, verticalInput: number, sprinting: boolean, flashlightOn: boolean) => {
     flashlight.visible = flashlightOn;
+    beamMesh.visible = flashlightOn;
 
     if (actionTimer > 0) {
       actionTimer -= dt;
